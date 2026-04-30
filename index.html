@@ -971,21 +971,50 @@ const DB = {
         .catch(e=>console.warn('Firestore write error:',e));
     }
   },
-  // Pull all data from Firestore into localStorage then re-render
-  async syncFromCloud(){
+  // Push ALL localStorage data up to Firestore then keep in sync
+  async initCloudSync(){
     if(!_firestore)return;
     try{
+      // Step 1: Check if Firestore already has data
       const snap=await _firestore.collection('localist').get();
-      snap.forEach(doc=>{
-        try{localStorage.setItem('ll_'+doc.id,JSON.stringify(doc.data().value));}catch(e){}
-      });
-      console.log('✅ Synced',snap.size,'records from Firestore');
-      // Re-render after sync
-      if(typeof renderProducts==='function')renderProducts();
-      if(typeof renderCart==='function')renderCart();
-      if(typeof updateCartBadge==='function')updateCartBadge();
-      if(typeof updateAuthUI==='function')updateAuthUI();
+
+      if(snap.empty){
+        // Firestore is empty — push everything from localStorage up to cloud
+        console.log('📤 Firestore empty — uploading local data to cloud...');
+        const keys=Object.keys(localStorage);
+        const batch=_firestore.batch();
+        let count=0;
+        keys.forEach(k=>{
+          if(!k.startsWith('ll_'))return;
+          const docKey=k.replace('ll_','');
+          try{
+            const val=JSON.parse(localStorage.getItem(k));
+            if(val!==null){
+              batch.set(_firestore.collection('localist').doc(docKey),{value:val,updatedAt:Date.now()});
+              count++;
+            }
+          }catch(e){}
+        });
+        await batch.commit();
+        console.log('✅ Uploaded',count,'records to Firestore');
+      } else {
+        // Firestore has data — pull it down to localStorage
+        console.log('📥 Pulling',snap.size,'records from Firestore...');
+        snap.forEach(d=>{
+          try{localStorage.setItem('ll_'+d.id,JSON.stringify(d.data().value));}catch(e){}
+        });
+        console.log('✅ Synced from Firestore');
+        // Re-render with cloud data
+        if(typeof seedIfEmpty==='function')seedIfEmpty();
+        if(typeof renderProducts==='function')renderProducts();
+        if(typeof renderCart==='function')renderCart();
+        if(typeof updateCartBadge==='function')updateCartBadge();
+        if(typeof updateAuthUI==='function')updateAuthUI();
+      }
     }catch(e){console.warn('Firestore sync error:',e);}
+  },
+  async syncFromCloud(){
+    return this.initCloudSync();
   },
   getUsers(){return this.get('users')||[];},
   saveUsers(u){this.set('users',u);},
@@ -2279,14 +2308,14 @@ function showToast(msg){
 }
 
 // ═══ INIT ═══
-seedIfEmpty();
+seedIfEmpty(); // seeds into localStorage first
 updateAuthUI();
 renderProducts();
 renderCart();
 updateCartBadge();
-// Init Firebase and sync data from cloud
+// Init Firebase - push local data up then sync
 if(_initFirebase()){
-  DB.syncFromCloud();
+  DB.initCloudSync();
 }
 </script>
 </body>
