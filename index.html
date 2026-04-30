@@ -438,53 +438,9 @@
   .seller-order-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}
 
 </style>
-  <!-- Firebase SDK -->
-  <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-    import { getFirestore, doc, getDoc, setDoc, collection, getDocs, query, where }
-      from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-
-    // ── PASTE YOUR FIREBASE CONFIG HERE ──────────────────────────────────────
-    // 1. Go to https://console.firebase.google.com
-    // 2. Create a project → Add Web App → Copy firebaseConfig below
-   const firebaseConfig = {
-  	apiKey: "AIzaSyDul7SB2l5p4FoJDdbNhh-G5khB54vypnA",
-  	authDomain: "localist-e9b24.firebaseapp.com",
-  	projectId: "localist-e9b24",
-  	storageBucket: "localist-e9b24.firebasestorage.app",
-  	messagingSenderId: "208846580532",
-  	appId: "1:208846580532:web:3e68923994d9b363de1361"
-	};
-    // ─────────────────────────────────────────────────────────────────────────
-
-    const FIREBASE_ENABLED = firebaseConfig.apiKey !== "YOUR_API_KEY";
-
-    if(FIREBASE_ENABLED){
-      const app = initializeApp(firebaseConfig);
-      const db  = getFirestore(app);
-
-      // Override localStorage DB methods with Firestore equivalents
-      // Data is stored per-key as a document in the "localist" collection
-      window.FirestoreDB = {
-        async get(key){
-          try{const snap=await getDoc(doc(db,'localist',key));return snap.exists()?snap.data().value:null;}
-          catch(e){console.warn('Firestore get error',e);return null;}
-        },
-        async set(key,value){
-          try{await setDoc(doc(db,'localist',key),{value,updatedAt:Date.now()});}
-          catch(e){console.warn('Firestore set error',e);}
-        }
-      };
-
-      // Monkey-patch DB.get and DB.set to use Firestore asynchronously
-      // For real-time use, call DB.syncFromCloud() on load
-      window.DB_CLOUD_ENABLED = true;
-      console.log('🔥 Firebase connected — data will sync to Firestore');
-    } else {
-      console.log('📦 Running with localStorage (Firebase not configured)');
-      console.log('To enable cloud storage: fill in firebaseConfig above');
-    }
-  </script>
+  <!-- Firebase SDK (compat - runs in main script scope) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 </head>
 <body>
 
@@ -505,12 +461,11 @@
   </div>
 </nav>
 
-<!-- Cloud Sync Status Banner -->
-<div id="cloud-banner" style="display:none;background:linear-gradient(90deg,rgba(37,99,235,.15),rgba(37,99,235,.05));border-bottom:1px solid rgba(37,99,235,.2);padding:6px 20px;font-size:12px;color:#93c5fd;display:flex;align-items:center;gap:8px">
-  <span>🔥</span><span id="cloud-banner-text">Connected to Firebase — data syncs across all devices</span>
+<!-- Cloud Sync Banner -->
+<div id="cloud-banner" style="display:none;background:linear-gradient(90deg,rgba(37,99,235,.15),rgba(37,99,235,.05));border-bottom:1px solid rgba(37,99,235,.2);padding:6px 20px;font-size:12px;color:#93c5fd;align-items:center;gap:8px">
+  <span>🔥</span><span>Connected to Firebase — data syncs across all devices</span>
   <span style="margin-left:auto;opacity:.6">Cloud DB Active</span>
 </div>
-
 <div class="tab-bar">
   <div class="tab active" onclick="switchTab('buyer')" id="tab-buyer">🛍 Buyer Dashboard</div>
   <div class="tab" onclick="switchTab('cart')" id="tab-cart">🛒 Shopping Cart</div>
@@ -973,9 +928,65 @@
 // ═══════════════════════════════════════════
 //  DATABASE LAYER
 // ═══════════════════════════════════════════
+// ── FIREBASE CONFIG ─────────────────────────────────────────────────────────
+// Paste your Firebase config here. Leave as-is to use localStorage only.
+const firebaseConfig = {
+  apiKey: "AIzaSyDul7SB2l5p4FoJDdbNhh-G5khB54vypnA",
+  authDomain: "localist-e9b24.firebaseapp.com",
+  projectId: "localist-e9b24",
+  storageBucket: "localist-e9b24.firebasestorage.app",
+  messagingSenderId: "208846580532",
+  appId: "1:208846580532:web:3e68923994d9b363de1361"
+};
+// ─────────────────────────────────────────────────────────────────────────────
+
+let _firestore = null;
+function _initFirebase(){
+  try{
+    if(firebaseConfig.apiKey==='YOUR_API_KEY')return false;
+    if(!firebase.apps.length)firebase.initializeApp(firebaseConfig);
+    _firestore=firebase.firestore();
+    console.log('🔥 Firebase connected — data syncs to Firestore');
+    // Show banner
+    const b=document.getElementById('cloud-banner');
+    if(b)b.style.display='flex';
+    return true;
+  }catch(e){console.warn('Firebase init failed:',e);return false;}
+}
+
+// In-memory write-through cache so async Firestore doesn't block UI
+const _cache={};
+
 const DB = {
-  get(k){try{return JSON.parse(localStorage.getItem('ll_'+k))||null;}catch{return null;}},
-  set(k,v){try{localStorage.setItem('ll_'+k,JSON.stringify(v));}catch(e){console.warn(e);}},
+  get(k){
+    // Always return from localStorage immediately (fast, synchronous)
+    try{return JSON.parse(localStorage.getItem('ll_'+k))||null;}catch{return null;}
+  },
+  set(k,v){
+    // Write to localStorage immediately
+    try{localStorage.setItem('ll_'+k,JSON.stringify(v));}catch(e){console.warn(e);}
+    // Also write to Firestore if connected (async, non-blocking)
+    if(_firestore){
+      _firestore.collection('localist').doc(k).set({value:v,updatedAt:Date.now()})
+        .catch(e=>console.warn('Firestore write error:',e));
+    }
+  },
+  // Pull all data from Firestore into localStorage then re-render
+  async syncFromCloud(){
+    if(!_firestore)return;
+    try{
+      const snap=await _firestore.collection('localist').get();
+      snap.forEach(doc=>{
+        try{localStorage.setItem('ll_'+doc.id,JSON.stringify(doc.data().value));}catch(e){}
+      });
+      console.log('✅ Synced',snap.size,'records from Firestore');
+      // Re-render after sync
+      if(typeof renderProducts==='function')renderProducts();
+      if(typeof renderCart==='function')renderCart();
+      if(typeof updateCartBadge==='function')updateCartBadge();
+      if(typeof updateAuthUI==='function')updateAuthUI();
+    }catch(e){console.warn('Firestore sync error:',e);}
+  },
   getUsers(){return this.get('users')||[];},
   saveUsers(u){this.set('users',u);},
   findUser(email){return this.getUsers().find(u=>u.email===email.toLowerCase())||null;},
@@ -2273,6 +2284,10 @@ updateAuthUI();
 renderProducts();
 renderCart();
 updateCartBadge();
+// Init Firebase and sync data from cloud
+if(_initFirebase()){
+  DB.syncFromCloud();
+}
 </script>
 </body>
 </html>
